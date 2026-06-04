@@ -52,6 +52,45 @@
         大型事件: 3,
         休息: 4,
     };
+    const ITEM_PRICES = {
+        食材: 2,
+        药材: 8,
+        止血散: 12,
+        烧鸡: 4,
+        牛肉: 5,
+        清茶: 2,
+        黄酒: 3,
+        女儿红: 8,
+    };
+    const RENOVATION_RULES = {
+        修缮大堂: { cost: 80, exp: 20 },
+        添置客房: { cost: 120, exp: 30 },
+        扩建后厨: { cost: 150, exp: 35 },
+        修建马厩: { cost: 180, exp: 40 },
+        情报阁: { cost: 240, exp: 60, building: "情报阁" },
+    };
+    const STAFF_RULES = {
+        伙计: { wage: 12, exp: 2 },
+        厨子: { wage: 25, exp: 4 },
+        账房: { wage: 30, exp: 5 },
+        护院: { wage: 35, exp: 5 },
+        探子: { wage: 40, exp: 6 },
+    };
+    const INTEL_RULES = {
+        普通消息: { cost: 10, points: 1 },
+        门派消息: { cost: 30, points: 2 },
+        江湖秘闻: { cost: 80, points: 5 },
+        NPC线索: { cost: 50, points: 3 },
+    };
+    const WEATHER_FLOW = {
+        晴: ["晴", "阴", "小雨"],
+        阴: ["晴", "小雨", "大雨"],
+        小雨: ["阴", "大雨", "晴"],
+        大雨: ["小雨", "雷暴", "阴"],
+        暴雪: ["阴", "晴", "暴雪"],
+        沙尘: ["晴", "阴", "沙尘"],
+        雷暴: ["大雨", "阴", "小雨"],
+    };
     const KNOWN_EVENTS = new Set([
         "TIME_PASS",
         "GUEST_STAY",
@@ -69,6 +108,19 @@
         "MONTH_EVENT",
         "RECIPE_GAIN",
         "BUILDING_UNLOCK",
+        "BUY_ITEM",
+        "SELL_ITEM",
+        "RENOVATE",
+        "HIRE_STAFF",
+        "FIRE_STAFF",
+        "BUY_INTEL",
+        "BOUNTY_POST",
+        "BOUNTY_COMPLETE",
+        "RANDOM_VISITOR",
+        "WORLD_EVENT",
+        "QUEST_OBJECTIVE",
+        "EQUIP_GAIN",
+        "EQUIP_LOSE",
     ]);
     const KNOWN_COMMANDS = new Set([
         "MONEY",
@@ -110,10 +162,20 @@
         equipment: {},
         recipes: {},
         buildings: {},
+        staff: {},
+        intel: {},
+        bounties: {},
+        world: {
+            lastTickDay: 1,
+            tension: 0,
+            rumors: [],
+            events: [],
+        },
         affection: {},
         quests: {},
         sectReputation: {},
         npcs: {},
+        guestSeq: 0,
         history: [],
     };
 
@@ -402,6 +464,57 @@
         return newCount - oldCount;
     }
 
+    function spendMoney(state, amount, reason, command) {
+        const cost = Math.max(0, amount);
+        if (state.money < cost) {
+            pushHistory(state, command, `${reason}银两不足:${state.money}/${cost}`);
+            return false;
+        }
+
+        state.money -= cost;
+        pushHistory(state, command, `${reason}:银两-${cost}`);
+        return true;
+    }
+
+    function addRumor(state, text) {
+        if (!text) {
+            return;
+        }
+
+        state.world.rumors.unshift({
+            text,
+            at: `${MONTHS[state.time.monthIndex]} 第${state.time.day}日 ${PERIODS[state.time.periodIndex]}`,
+        });
+
+        if (state.world.rumors.length > 20) {
+            state.world.rumors.splice(20);
+        }
+    }
+
+    function addWorldEvent(state, title, note = "") {
+        if (!title) {
+            return;
+        }
+
+        state.world.events.unshift({
+            title,
+            note,
+            at: `${MONTHS[state.time.monthIndex]} 第${state.time.day}日 ${PERIODS[state.time.periodIndex]}`,
+        });
+
+        if (state.world.events.length > 20) {
+            state.world.events.splice(20);
+        }
+    }
+
+    function chooseByIndex(items, index) {
+        if (!items.length) {
+            return "";
+        }
+
+        return items[Math.abs(index) % items.length];
+    }
+
     function advanceTime(state, amount) {
         let steps = Math.max(0, amount);
 
@@ -411,10 +524,44 @@
             if (state.time.periodIndex >= PERIODS.length) {
                 state.time.periodIndex = 0;
                 state.time.day += 1;
+                tickWorldForNewDay(state);
             }
 
             steps -= 1;
         }
+    }
+
+    function tickWorldForNewDay(state) {
+        state.world.lastTickDay = state.time.day;
+        state.world.tension = clamp((state.world.tension || 0) + ((state.time.day % 3) - 1), 0, 100);
+
+        const weatherOptions = WEATHER_FLOW[state.time.weather] || WEATHER_LIST;
+        state.time.weather = chooseByIndex(weatherOptions, state.time.day + state.inn.level + state.world.tension);
+
+        const rumorPool = [
+            "天机楼新榜单将在镇口张贴",
+            "有镖局队伍昨夜过境",
+            "唐门弟子在南街问路",
+            "明教行踪近日频繁",
+            "山道有劫匪出没",
+            "红尘镇药材价格微涨",
+        ];
+        addRumor(state, chooseByIndex(rumorPool, state.time.day + state.world.tension));
+
+        if (state.time.day % 3 === 0) {
+            addWorldEvent(state, "江湖暗流", "镇中传闻门派冲突正在靠近红尘客栈");
+        }
+
+        Object.entries(state.npcs).forEach(([name, npc]) => {
+            if (npc.temporary && npc.status === "入住") {
+                npc.daysStayed = (npc.daysStayed || 0) + 1;
+                if (npc.daysStayed >= 2) {
+                    npc.status = "离开";
+                    npc.updatedAt = new Date().toISOString();
+                    pushHistory(state, { raw: `AUTO_NPC_LEAVE:${name}` }, `${name}退房离开`);
+                }
+            }
+        });
     }
 
     function applyCommand(state, command) {
@@ -622,6 +769,19 @@
                 const rule = GUEST_RULES[guestType] || GUEST_RULES.普通客人;
                 state.money += rule.money * count;
                 state.inn.exp = Math.max(0, state.inn.exp + rule.exp * count);
+                state.guestSeq = state.guestSeq || 0;
+
+                for (let i = 0; i < count; i += 1) {
+                    state.guestSeq += 1;
+                    const guestName = `${guestType}${state.guestSeq}`;
+                    state.npcs[guestName] = {
+                        status: "入住",
+                        note: guestType,
+                        temporary: true,
+                        updatedAt: new Date().toISOString(),
+                    };
+                }
+
                 pushHistory(state, event, `${guestType}入住x${count}:银两+${rule.money * count},客栈经验+${rule.exp * count}`);
                 return true;
             }
@@ -847,6 +1007,241 @@
                 return true;
             }
 
+            case "BUY_ITEM": {
+                const itemName = event.args[0];
+                if (!itemName) {
+                    return false;
+                }
+
+                const count = Math.max(1, toInteger(event.args[1], 1));
+                const price = Math.max(0, toInteger(event.args[2], ITEM_PRICES[itemName] || 5));
+                const cost = price * count;
+                if (!spendMoney(state, cost, `采购${itemName}x${count}`, event)) {
+                    return true;
+                }
+
+                changeNamedCount(state.inventory, itemName, count);
+                state.inn.exp = Math.max(0, state.inn.exp + Math.ceil(count / 2));
+                pushHistory(state, event, `入库${itemName}x${count}`);
+                return true;
+            }
+
+            case "SELL_ITEM": {
+                const itemName = event.args[0];
+                if (!itemName) {
+                    return false;
+                }
+
+                const count = Math.max(1, toInteger(event.args[1], 1));
+                const price = Math.max(0, toInteger(event.args[2], ITEM_PRICES[itemName] || 5));
+                const available = state.inventory[itemName] || 0;
+                const sold = Math.min(count, available);
+                if (sold <= 0) {
+                    pushHistory(state, event, `${itemName}库存不足，未售出`);
+                    return true;
+                }
+
+                changeNamedCount(state.inventory, itemName, -sold);
+                state.money += price * sold;
+                pushHistory(state, event, `售出${itemName}x${sold}:银两+${price * sold}`);
+                return true;
+            }
+
+            case "RENOVATE": {
+                const projectName = event.args[0];
+                if (!projectName) {
+                    return false;
+                }
+
+                const rule = RENOVATION_RULES[projectName] || {
+                    cost: Math.max(20, toInteger(event.args[1], 50)),
+                    exp: Math.max(5, toInteger(event.args[2], 10)),
+                    building: projectName,
+                };
+                if (!spendMoney(state, rule.cost, `装修${projectName}`, event)) {
+                    return true;
+                }
+
+                state.inn.exp = Math.max(0, state.inn.exp + rule.exp);
+                if (rule.building) {
+                    state.buildings[rule.building] = {
+                        status: "已解锁",
+                        note: projectName,
+                        updatedAt: new Date().toISOString(),
+                    };
+                }
+                pushHistory(state, event, `装修完成:${projectName},经验+${rule.exp}`);
+                return true;
+            }
+
+            case "HIRE_STAFF": {
+                const role = event.args[0] || "伙计";
+                const name = event.args[1] || `${role}${Object.keys(state.staff).length + 1}`;
+                const rule = STAFF_RULES[role] || STAFF_RULES.伙计;
+                state.staff[name] = {
+                    role,
+                    wage: Math.max(0, toInteger(event.args[2], rule.wage)),
+                    status: "在职",
+                    updatedAt: new Date().toISOString(),
+                };
+                state.inn.exp = Math.max(0, state.inn.exp + rule.exp);
+                pushHistory(state, event, `雇佣${role}:${name}`);
+                return true;
+            }
+
+            case "FIRE_STAFF": {
+                const name = event.args[0];
+                if (!name) {
+                    return false;
+                }
+
+                if (state.staff[name]) {
+                    state.staff[name].status = "离职";
+                    state.staff[name].updatedAt = new Date().toISOString();
+                }
+                pushHistory(state, event, `解雇:${name}`);
+                return true;
+            }
+
+            case "BUY_INTEL": {
+                const intelType = event.args[0] || "普通消息";
+                const topic = event.args[1] || intelType;
+                const rule = INTEL_RULES[intelType] || INTEL_RULES.普通消息;
+                if (!spendMoney(state, rule.cost, `购买情报:${topic}`, event)) {
+                    return true;
+                }
+
+                state.points += rule.points;
+                state.intel[topic] = {
+                    type: intelType,
+                    status: "已获得",
+                    updatedAt: new Date().toISOString(),
+                };
+                addRumor(state, topic);
+                pushHistory(state, event, `情报入档:${topic},积分+${rule.points}`);
+                return true;
+            }
+
+            case "BOUNTY_POST": {
+                const bountyName = event.args[0];
+                if (!bountyName) {
+                    return false;
+                }
+
+                const reward = Math.max(0, toInteger(event.args[1], 20));
+                if (!spendMoney(state, reward, `发布悬赏:${bountyName}`, event)) {
+                    return true;
+                }
+
+                state.bounties[bountyName] = {
+                    reward,
+                    status: "悬赏中",
+                    note: event.args.slice(2).join(":"),
+                    updatedAt: new Date().toISOString(),
+                };
+                pushHistory(state, event, `悬赏发布:${bountyName}`);
+                return true;
+            }
+
+            case "BOUNTY_COMPLETE": {
+                const bountyName = event.args[0];
+                if (!bountyName) {
+                    return false;
+                }
+
+                state.bounties[bountyName] = {
+                    ...(state.bounties[bountyName] || {}),
+                    status: "已完成",
+                    updatedAt: new Date().toISOString(),
+                };
+                state.fame += Math.max(1, toInteger(event.args[1], 1));
+                pushHistory(state, event, `悬赏完成:${bountyName}`);
+                return true;
+            }
+
+            case "RANDOM_VISITOR": {
+                const guestType = event.args[0] || "江湖客";
+                const note = event.args.slice(1).join(":");
+                state.guestSeq = state.guestSeq || 0;
+                state.guestSeq += 1;
+                const guestName = `${guestType}${state.guestSeq}`;
+                state.npcs[guestName] = {
+                    status: "出现",
+                    note,
+                    temporary: true,
+                    updatedAt: new Date().toISOString(),
+                };
+                addWorldEvent(state, "来客登门", `${guestName}来到红尘客栈`);
+                pushHistory(state, event, `随机访客:${guestName}`);
+                return true;
+            }
+
+            case "WORLD_EVENT": {
+                const title = event.args[0];
+                if (!title) {
+                    return false;
+                }
+
+                const note = event.args.slice(1).join(":");
+                addWorldEvent(state, title, note);
+                state.world.tension = clamp((state.world.tension || 0) + 5, 0, 100);
+                pushHistory(state, event, `世界事件:${title}`);
+                return true;
+            }
+
+            case "QUEST_OBJECTIVE": {
+                const questName = event.args[0];
+                const objective = event.args[1];
+                const status = event.args[2] || "进行中";
+                if (!questName || !objective) {
+                    return false;
+                }
+
+                const quest = state.quests[questName] || {
+                    status: "进行中",
+                    type: "未分类",
+                    objectives: [],
+                };
+                const objectives = Array.isArray(quest.objectives) ? quest.objectives : [];
+                const existing = objectives.find((item) => item.name === objective);
+                if (existing) {
+                    existing.status = status;
+                } else {
+                    objectives.push({ name: objective, status });
+                }
+                state.quests[questName] = {
+                    ...quest,
+                    objectives,
+                    updatedAt: new Date().toISOString(),
+                };
+                pushHistory(state, event, `任务目标:${questName}/${objective}=${status}`);
+                return true;
+            }
+
+            case "EQUIP_GAIN": {
+                const equipName = event.args[0];
+                if (!equipName) {
+                    return false;
+                }
+
+                const count = Math.max(1, toInteger(event.args[1], 1));
+                changeNamedCount(state.equipment, equipName, count);
+                pushHistory(state, event, `获得装备${equipName}x${count}`);
+                return true;
+            }
+
+            case "EQUIP_LOSE": {
+                const equipName = event.args[0];
+                if (!equipName) {
+                    return false;
+                }
+
+                const count = Math.max(1, toInteger(event.args[1], 1));
+                const changed = changeNamedCount(state.equipment, equipName, -count);
+                pushHistory(state, event, `失去装备${equipName}x${Math.abs(changed)}`);
+                return true;
+            }
+
             default:
                 console.warn(`[${EXTENSION_NAME}] Unknown EVENT command:`, event.raw);
                 return false;
@@ -897,6 +1292,94 @@
             ...(npcLines.length ? npcLines : ["无"]),
             "[/GAME_STATE]",
         ].join("\n");
+    }
+
+    function formatLimitedEntries(collection, formatter, limit = 8) {
+        const entries = Object.entries(collection || {}).slice(0, limit);
+        if (!entries.length) {
+            return "无";
+        }
+
+        return entries.map(([name, value]) => formatter(name, value)).join("；");
+    }
+
+    function buildCompactGameStatePrompt(state = getState()) {
+        const activeNpcs = formatLimitedEntries(
+            state.npcs,
+            (name, npc) => `${name}:${npc.status || "存在"}${npc.note ? `(${npc.note})` : ""}`,
+            10
+        );
+        const activeQuests = formatLimitedEntries(
+            state.quests,
+            (name, quest) => `${name}:${quest.status || "未知"}${quest.type ? `/${quest.type}` : ""}`,
+            8
+        );
+        const inventory = formatLimitedEntries(state.inventory, (name, count) => `${name}x${count}`, 10);
+        const skills = formatLimitedEntries(state.martialArts, (name, skill) => `${name}${skill.level || 1}层`, 6);
+        const rumors = (state.world.rumors || [])
+            .slice(0, 5)
+            .map((rumor) => rumor.text)
+            .join("；") || "无";
+        const worldEvents = (state.world.events || [])
+            .slice(0, 4)
+            .map((event) => event.title)
+            .join("；") || "无";
+
+        return [
+            "[GAME_STATE]",
+            `银两=${state.money} 积分=${state.points} 名望=${state.fame}`,
+            `客栈=LV${state.inn.level}/EXP${state.inn.exp} 时间=${MONTHS[state.time.monthIndex]}第${state.time.day}日${PERIODS[state.time.periodIndex]} 天气=${state.time.weather}`,
+            `库存=${inventory}`,
+            `武功=${skills}`,
+            `人物=${activeNpcs}`,
+            `任务=${activeQuests}`,
+            `门派=${formatLimitedEntries(state.sectReputation, (name, value) => `${name}${value}`, 8)}`,
+            `传闻=${rumors}`,
+            `世界事件=${worldEvents}`,
+            "[/GAME_STATE]",
+        ].join("\n");
+    }
+
+    function buildProtocolPrompt() {
+        return [
+            "[RED_DUST_EVENT_PROTOCOL]",
+            "你负责剧情，插件负责结算。每次回复末尾必须完整输出<EVENT>区块。",
+            "只写本轮真实发生的事件；禁止在<EVENT>内写MONEY/POINTS/FAME/INN_EXP等数值字段；禁止解释。",
+            "可用事件:",
+            "TIME_PASS:普通对话|接待客人|经营行动|调查|江湖事件|大型事件|休息",
+            "GUEST_STAY:普通客人|商人|书生|猎户|镖师|江湖客|贵客:数量",
+            "SERVE_FOOD:物品名:数量",
+            "ITEM_GAIN:物品名:数量 / ITEM_LOSE:物品名:数量",
+            "BUY_ITEM:物品名:数量[:单价] / SELL_ITEM:物品名:数量[:单价]",
+            "SKILL_GAIN:武功名:层数:说明 / SKILL_LEVEL:武功名:+1",
+            "EQUIP_GAIN:装备名:数量 / EQUIP_LOSE:装备名:数量",
+            "AFFECTION_EVENT:NPC名:小幅提升|中幅提升|大幅提升|小幅下降|中幅下降|大幅下降|无变化",
+            "QUEST_EVENT:任务名:开始|进展|完成|失败:类型[:说明]",
+            "QUEST_OBJECTIVE:任务名:目标名:进行中|已完成|失败",
+            "NPC_EVENT:NPC名:出现|入住|离开|失踪|死亡[:身份说明]",
+            "SECT_EVENT:门派名:小幅提升|中幅提升|大幅提升|小幅下降|敌意增加|无变化",
+            "INN_EVENT:经营成长[:经验] / INN_EVENT:升级",
+            "RENOVATE:修缮大堂|添置客房|扩建后厨|修建马厩|情报阁",
+            "HIRE_STAFF:职位:姓名[:月钱] / FIRE_STAFF:姓名",
+            "BUY_INTEL:普通消息|门派消息|江湖秘闻|NPC线索:主题",
+            "BOUNTY_POST:悬赏名:赏金[:说明] / BOUNTY_COMPLETE:悬赏名[:名望]",
+            "RANDOM_VISITOR:类型[:说明] / WORLD_EVENT:事件名[:说明]",
+            "WEATHER_EVENT:天气 / MONTH_EVENT:月份 / RECIPE_GAIN:配方名[:说明] / BUILDING_UNLOCK:建筑名[:说明]",
+            "输出格式固定为: 剧情正文\\n\\n<EVENT>\\n事件行\\n</EVENT>",
+            "[/RED_DUST_EVENT_PROTOCOL]",
+        ].join("\n");
+    }
+
+    function updateExtensionPrompt() {
+        const ctx = getContext();
+        if (!ctx?.setExtensionPrompt) {
+            console.warn(`[${EXTENSION_NAME}] setExtensionPrompt is not available.`);
+            return false;
+        }
+
+        const prompt = `${buildCompactGameStatePrompt()}\n\n${buildProtocolPrompt()}`;
+        ctx.setExtensionPrompt(`${EXTENSION_NAME}-state`, prompt, 0, 0, false, 0);
+        return true;
     }
 
     function escapeHtml(value) {
@@ -990,6 +1473,8 @@
                 <button data-rd-tab="quests" type="button">任务</button>
                 <button data-rd-tab="sects" type="button">门派</button>
                 <button data-rd-tab="inn" type="button">客栈</button>
+                <button data-rd-tab="world" type="button">江湖</button>
+                <button data-rd-tab="manage" type="button">管理</button>
                 <button data-rd-tab="logs" type="button">日志</button>
             </div>
             <div class="rd-tab-page active" data-rd-page="items">
@@ -1036,6 +1521,7 @@
                     <div class="rd-card-line">
                         <strong>${escapeHtml(name)}</strong>
                         <span>${escapeHtml(quest.status || "未知")} · ${escapeHtml(quest.type || "未分类")} ${escapeHtml(quest.note || "")}</span>
+                        <span>${escapeHtml((quest.objectives || []).map((item) => `${item.name}:${item.status}`).join("；"))}</span>
                     </div>
                 `)}
             </div>
@@ -1056,6 +1542,55 @@
                         <span>${escapeHtml(building.status || "已解锁")} ${escapeHtml(building.note || "")}</span>
                     </div>
                 `)}
+                <h3>雇员</h3>
+                ${renderObjectList(state.staff, (name, staff) => `
+                    <div class="rd-card-line">
+                        <strong>${escapeHtml(name)}</strong>
+                        <span>${escapeHtml(staff.role || "雇员")} · ${escapeHtml(staff.status || "在职")} · 月钱${escapeHtml(staff.wage || 0)}</span>
+                    </div>
+                `)}
+                <h3>情报</h3>
+                ${renderObjectList(state.intel, (name, intel) => `
+                    <div class="rd-card-line">
+                        <strong>${escapeHtml(name)}</strong>
+                        <span>${escapeHtml(intel.type || "消息")} · ${escapeHtml(intel.status || "已获得")}</span>
+                    </div>
+                `)}
+                <h3>悬赏</h3>
+                ${renderObjectList(state.bounties, (name, bounty) => `
+                    <div class="rd-card-line">
+                        <strong>${escapeHtml(name)}</strong>
+                        <span>${escapeHtml(bounty.status || "悬赏中")} · 赏金${escapeHtml(bounty.reward || 0)} ${escapeHtml(bounty.note || "")}</span>
+                    </div>
+                `)}
+            </div>
+            <div class="rd-tab-page" data-rd-page="world">
+                <h3>江湖传闻</h3>
+                ${renderObjectList(state.world.rumors, (_, rumor) => `
+                    <div class="rd-card-line">
+                        <strong>${escapeHtml(rumor.text || rumor)}</strong>
+                        <span>${escapeHtml(rumor.at || "")}</span>
+                    </div>
+                `)}
+                <h3>世界事件</h3>
+                ${renderObjectList(state.world.events, (_, event) => `
+                    <div class="rd-card-line">
+                        <strong>${escapeHtml(event.title || event)}</strong>
+                        <span>${escapeHtml(event.note || "")} ${escapeHtml(event.at || "")}</span>
+                    </div>
+                `)}
+            </div>
+            <div class="rd-tab-page" data-rd-page="manage">
+                <h3>存档工具</h3>
+                <div class="rd-actions">
+                    <button data-rd-action="refreshPrompt" type="button">刷新注入</button>
+                    <button data-rd-action="cleanGuests" type="button">清理离店客</button>
+                    <button data-rd-action="exportState" type="button">导出状态</button>
+                    <button data-rd-action="importState" type="button">导入状态</button>
+                    <button data-rd-action="resetState" type="button">重置状态</button>
+                </div>
+                <h3>当前注入</h3>
+                <pre class="rd-prompt-preview">${escapeHtml(buildCompactGameStatePrompt(state))}</pre>
             </div>
             <div class="rd-tab-page" data-rd-page="logs">
                 <h3>近事</h3>
@@ -1087,6 +1622,7 @@
 
         if (applied > 0) {
             await saveState(ctx);
+            updateExtensionPrompt();
         }
 
         console.log(`[${EXTENSION_NAME}] SYSTEM applied.`, {
@@ -1134,6 +1670,7 @@
 
         if (applied > 0) {
             await saveState(ctx);
+            updateExtensionPrompt();
             refreshPanel();
         }
 
@@ -1349,6 +1886,34 @@
             .rd-list-row strong {
                 color: #fff1c7;
             }
+            .rd-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                margin: 8px 0 14px;
+            }
+            .rd-actions button {
+                border: 1px solid rgba(217, 179, 105, 0.36);
+                border-radius: 6px;
+                padding: 8px 10px;
+                color: #f4dfad;
+                background: rgba(111, 31, 29, 0.42);
+                cursor: pointer;
+            }
+            .rd-actions button:hover {
+                background: rgba(153, 55, 44, 0.5);
+            }
+            .rd-prompt-preview {
+                max-height: 180px;
+                overflow: auto;
+                padding: 12px;
+                border: 1px solid rgba(217, 179, 105, 0.22);
+                border-radius: 6px;
+                color: #d9c293;
+                background: rgba(0, 0, 0, 0.24);
+                white-space: pre-wrap;
+                font-size: 12px;
+            }
             @media (max-width: 720px) {
                 #red-dust-overlay {
                     padding: 12px;
@@ -1402,6 +1967,77 @@
                 });
             });
         });
+
+        panel.querySelectorAll("[data-rd-action]").forEach((button) => {
+            button.addEventListener("click", async () => {
+                await handlePanelAction(button.getAttribute("data-rd-action"));
+            });
+        });
+    }
+
+    async function handlePanelAction(action) {
+        const ctx = getContext();
+        const state = getState(ctx);
+
+        if (action === "refreshPrompt") {
+            updateExtensionPrompt();
+            window.toastr?.success?.("已刷新红尘状态注入", EXTENSION_NAME);
+            refreshPanel();
+            return;
+        }
+
+        if (action === "cleanGuests") {
+            let removed = 0;
+            Object.entries(state.npcs).forEach(([name, npc]) => {
+                if (npc.temporary && ["离开", "死亡", "失踪"].includes(npc.status)) {
+                    delete state.npcs[name];
+                    removed += 1;
+                }
+            });
+            pushHistory(state, { raw: "UI_CLEAN_GUESTS" }, `清理离店临时客${removed}人`);
+            await saveState(ctx);
+            updateExtensionPrompt();
+            refreshPanel();
+            return;
+        }
+
+        if (action === "exportState") {
+            const text = JSON.stringify(state, null, 2);
+            navigator.clipboard?.writeText?.(text);
+            console.log(`[${EXTENSION_NAME}] Exported state:`, clone(state));
+            window.toastr?.success?.("状态已输出到控制台，并尝试复制到剪贴板", EXTENSION_NAME);
+            return;
+        }
+
+        if (action === "importState") {
+            const text = prompt("粘贴 redDust 状态 JSON");
+            if (!text) {
+                return;
+            }
+
+            try {
+                ctx.chatMetadata[STATE_KEY] = mergeDefaults(JSON.parse(text), DEFAULT_STATE);
+                await saveState(ctx);
+                updateExtensionPrompt();
+                refreshPanel();
+                window.toastr?.success?.("状态导入完成", EXTENSION_NAME);
+            } catch (err) {
+                console.error(`[${EXTENSION_NAME}] Import failed.`, err);
+                window.toastr?.error?.("状态 JSON 无法解析", EXTENSION_NAME);
+            }
+            return;
+        }
+
+        if (action === "resetState") {
+            if (!confirm("确定重置红尘客栈状态？")) {
+                return;
+            }
+
+            ctx.chatMetadata[STATE_KEY] = clone(DEFAULT_STATE);
+            await saveState(ctx);
+            updateExtensionPrompt();
+            refreshPanel();
+        }
     }
 
     function ensurePanel() {
@@ -1479,6 +2115,16 @@
             return prompt;
         };
 
+        window.redDustBuildCompactPrompt = function () {
+            const prompt = `${buildCompactGameStatePrompt()}\n\n${buildProtocolPrompt()}`;
+            console.log(prompt);
+            return prompt;
+        };
+
+        window.redDustRefreshPrompt = function () {
+            return updateExtensionPrompt();
+        };
+
         window.redDustApply = async function (text) {
             return processRedDustText(text, "manual");
         };
@@ -1497,9 +2143,20 @@
             const ctx = getContext();
             ctx.chatMetadata[STATE_KEY] = clone(DEFAULT_STATE);
             await saveState(ctx);
+            updateExtensionPrompt();
             refreshPanel();
             console.log(`[${EXTENSION_NAME}] State reset.`);
             return ctx.chatMetadata[STATE_KEY];
+        };
+
+        window.redDustTickWorld = async function () {
+            const ctx = getContext();
+            const state = getState(ctx);
+            tickWorldForNewDay(state);
+            await saveState(ctx);
+            updateExtensionPrompt();
+            refreshPanel();
+            return state;
         };
     }
 
@@ -1535,12 +2192,16 @@
             applyEventText,
             processRedDustText,
             buildGameStatePrompt,
+            buildCompactGameStatePrompt,
+            buildProtocolPrompt,
+            updateExtensionPrompt,
             refreshPanel,
         };
 
         attachDebugApi();
         getState(ctx);
         ensurePanel();
+        updateExtensionPrompt();
 
         console.log(`[${EXTENSION_NAME}] Loaded.`, {
             eventName,
