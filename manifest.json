@@ -1,7 +1,7 @@
 {
   "display_name": "RedDust Demo",
   "author": "Ed",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "loading_order": 1,
   "js": "index.js"
 }
