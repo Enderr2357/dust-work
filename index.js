@@ -1721,10 +1721,12 @@
                 position: fixed;
                 right: 24px;
                 bottom: 88px;
-                z-index: 9999;
+                z-index: 2147483000;
                 border: 1px solid rgba(221, 181, 92, 0.72);
                 border-radius: 999px;
                 padding: 10px 16px;
+                min-width: 74px;
+                min-height: 40px;
                 color: #f9e8bd;
                 background:
                     radial-gradient(circle at 30% 20%, rgba(255, 238, 176, 0.18), transparent 38%),
@@ -1741,7 +1743,7 @@
             #red-dust-overlay {
                 position: fixed;
                 inset: 0;
-                z-index: 10000;
+                z-index: 2147483001;
                 display: none;
                 align-items: center;
                 justify-content: center;
@@ -1916,11 +1918,20 @@
             }
             @media (max-width: 720px) {
                 #red-dust-overlay {
-                    padding: 12px;
+                    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(10px + env(safe-area-inset-bottom, 0px));
                 }
                 #red-dust-button {
-                    right: 14px;
-                    bottom: 72px;
+                    top: calc(12px + env(safe-area-inset-top, 0px));
+                    right: calc(12px + env(safe-area-inset-right, 0px));
+                    bottom: auto;
+                    padding: 9px 13px;
+                    min-width: 68px;
+                    min-height: 38px;
+                    font-size: 13px;
+                }
+                #red-dust-panel {
+                    width: 100%;
+                    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
                 }
                 .rd-overview {
                     grid-template-columns: repeat(2, minmax(0, 1fr));
