@@ -26,22 +26,30 @@
         大幅提升: 15,
     };
     const GUEST_RULES = {
-        普通客人: { money: 8, exp: 2 },
-        商人: { money: 15, exp: 3 },
-        书生: { money: 10, exp: 2 },
-        猎户: { money: 10, exp: 2 },
-        镖师: { money: 20, exp: 4 },
-        江湖客: { money: 25, exp: 5 },
-        贵客: { money: 50, exp: 8 },
+        普通客人: { money: 8, exp: 1 },
+        商人: { money: 15, exp: 1 },
+        书生: { money: 10, exp: 1 },
+        猎户: { money: 10, exp: 1 },
+        镖师: { money: 20, exp: 2 },
+        江湖客: { money: 25, exp: 2 },
+        贵客: { money: 50, exp: 3 },
     };
     const FOOD_RULES = {
-        米饭: { money: 2, exp: 1 },
-        馒头: { money: 2, exp: 1 },
-        烧鸡: { money: 6, exp: 1 },
-        牛肉: { money: 8, exp: 2 },
-        清茶: { money: 3, exp: 1 },
-        黄酒: { money: 5, exp: 1 },
-        女儿红: { money: 12, exp: 2 },
+        米饭: { money: 2, exp: 0 },
+        馒头: { money: 2, exp: 0 },
+        烧鸡: { money: 6, exp: 0 },
+        牛肉: { money: 8, exp: 1 },
+        清茶: { money: 3, exp: 0 },
+        黄酒: { money: 5, exp: 0 },
+        女儿红: { money: 12, exp: 1 },
+    };
+    const INN_LEVEL_EXP = {
+        1: 120,
+        2: 260,
+        3: 520,
+        4: 900,
+        5: 1400,
+        6: 2100,
     };
     const TIME_PASS_RULES = {
         普通对话: 0,
@@ -473,6 +481,25 @@
 
         state.money -= cost;
         pushHistory(state, command, `${reason}:银两-${cost}`);
+        return true;
+    }
+
+    function getInnLevelRequirement(level) {
+        return INN_LEVEL_EXP[level] || Math.round(2100 * Math.pow(1.65, Math.max(0, level - 6)));
+    }
+
+    function tryLevelUpInn(state, command) {
+        const currentLevel = Math.max(1, state.inn.level || 1);
+        const requiredExp = getInnLevelRequirement(currentLevel);
+
+        if ((state.inn.exp || 0) < requiredExp) {
+            pushHistory(state, command, `客栈升级条件不足:EXP ${state.inn.exp || 0}/${requiredExp}`);
+            return false;
+        }
+
+        state.inn.exp -= requiredExp;
+        state.inn.level = currentLevel + 1;
+        pushHistory(state, command, `客栈等级=${state.inn.level},消耗经验${requiredExp}`);
         return true;
     }
 
@@ -943,8 +970,7 @@
             case "INN_EVENT": {
                 const action = event.args[0] || "经营成长";
                 if (action === "升级") {
-                    state.inn.level = Math.max(1, state.inn.level + 1);
-                    pushHistory(state, event, `客栈等级=${state.inn.level}`);
+                    tryLevelUpInn(state, event);
                     return true;
                 }
 
@@ -1254,7 +1280,7 @@
             `积分=${state.points}`,
             `名望=${state.fame}`,
             `客栈等级=${state.inn.level}`,
-            `客栈经验=${state.inn.exp}`,
+            `客栈经验=${state.inn.exp}/${getInnLevelRequirement(state.inn.level)}`,
             `日期=${MONTHS[state.time.monthIndex]} 第${state.time.day}日`,
             `时间=${PERIODS[state.time.periodIndex]}`,
             `天气=${state.time.weather}`,
@@ -1328,7 +1354,7 @@
         return [
             "[GAME_STATE]",
             `银两=${state.money} 积分=${state.points} 名望=${state.fame}`,
-            `客栈=LV${state.inn.level}/EXP${state.inn.exp} 时间=${MONTHS[state.time.monthIndex]}第${state.time.day}日${PERIODS[state.time.periodIndex]} 天气=${state.time.weather}`,
+            `客栈=LV${state.inn.level}/EXP${state.inn.exp}/${getInnLevelRequirement(state.inn.level)} 时间=${MONTHS[state.time.monthIndex]}第${state.time.day}日${PERIODS[state.time.periodIndex]} 天气=${state.time.weather}`,
             `库存=${inventory}`,
             `武功=${skills}`,
             `人物=${activeNpcs}`,
@@ -1461,7 +1487,7 @@
                 ${renderMetric("积分", state.points)}
                 ${renderMetric("名望", state.fame)}
                 ${renderMetric("客栈", `LV${state.inn.level}`)}
-                ${renderMetric("经验", state.inn.exp)}
+                ${renderMetric("经验", `${state.inn.exp}/${getInnLevelRequirement(state.inn.level)}`)}
                 ${renderMetric("时辰", PERIODS[state.time.periodIndex])}
                 ${renderMetric("日期", `${MONTHS[state.time.monthIndex]} 第${state.time.day}日`)}
                 ${renderMetric("天气", state.time.weather)}
